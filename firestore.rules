@@ -1,0 +1,66 @@
+// firestore.rules
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ─── Helper functions ──────────────────────────────────────────────────
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function getUserData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function hasRole(role) {
+      return isSignedIn() && getUserData().role == role;
+    }
+
+    function hasMinRole(minRole) {
+      let roles = ['user', 'analyst', 'admin'];
+      let userRole = getUserData().role;
+      return isSignedIn() && roles.indexOf(userRole) >= roles.indexOf(minRole);
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    // ─── Users collection ──────────────────────────────────────────────────
+    // Users can read/update their own doc; admins can read/write all
+    match /users/{userId} {
+      allow read: if isOwner(userId) || hasRole('admin');
+      allow create: if isOwner(userId); // on first login
+      allow update: if isOwner(userId) && !('role' in request.resource.data.diff(resource.data).affectedKeys())
+                    || hasRole('admin'); // only admin can change role
+      allow delete: if hasRole('admin');
+    }
+
+    // ─── Scans collection ─────────────────────────────────────────────────
+    // Users can read their own scans; analysts/admins can read all;
+    // any signed-in user can create a scan; no one can delete scans (audit trail)
+    match /scans/{scanId} {
+      allow read: if isOwner(resource.data.userId) || hasMinRole('analyst');
+      allow create: if isSignedIn()
+                    && request.resource.data.userId == request.auth.uid
+                    && request.resource.data.url is string
+                    && request.resource.data.url.size() < 2048;
+      allow update: if false; // scans are immutable
+      allow delete: if hasRole('admin');
+    }
+
+    // ─── Reports collection ───────────────────────────────────────────────
+    // Any signed-in user can submit; analysts/admins can read+update status
+    match /reports/{reportId} {
+      allow read: if isOwner(resource.data.reportedBy) || hasMinRole('analyst');
+      allow create: if isSignedIn()
+                    && request.resource.data.reportedBy == request.auth.uid
+                    && request.resource.data.url is string
+                    && request.resource.data.description.size() > 10;
+      allow update: if hasMinRole('analyst')
+                    && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'verifiedBy']);
+      allow delete: if hasRole('admin');
+    }
+  }
+}
