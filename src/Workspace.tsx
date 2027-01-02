@@ -1,10 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
-import { addDoc, collection, onSnapshot, query, serverTimestamp, where } from 'firebase/firestore';
+import { addDoc, collection, doc, increment, writeBatch, onSnapshot, query, serverTimestamp, where } from 'firebase/firestore';
 import { db } from './firebase';
 import { useAuth } from './contexts/AuthContext';
 import { analyzeURL } from './services/urlAnalyzer';
-import { submitReport } from './services/scanService';
 import { ReportedURL, URLScan } from './types';
 import { ShieldIcon, SearchIcon, ActivityIcon, FlagIcon, ListIcon, GlobeIcon } from './components/Icons';
 
@@ -108,11 +107,11 @@ function Workspace({uid,children}:{uid:string,children:React.ReactNode}){
   const subset=scans.rows.filter(r=>r.timestamp&&Date.now()-r.timestamp.getTime()<days*86400000);
   const flagged=subset.filter(r=>['phishing','suspicious'].includes(r.threatLevel||''));
   const history=scans.rows.filter(r=>r.url.toLowerCase().includes(needle.trim().toLowerCase())&&(!filter||r.threatLevel===filter));
-  function start(value:string){input(value);show([]);warn('');saved('');go('/scan');}
+  function start(value:string){input(value);show([]);warn('');saveTicket.current++;saved('');go('/scan');}
   function report(value:string){change(parse(value)?.origin||'');tell('');go('/report');}
   function check(){
     const lines=text.split(/\r?\n/).map(v=>v.trim()).filter(Boolean);
-    show([]);saved('');warn('');
+    show([]);saveTicket.current++;saved('');warn('');
     if(!lines.length||lines.length>20)return warn('Enter 1–20 links, one per line.');
     const batch:Check[]=[];
     for(const [i,line] of lines.entries()){
@@ -122,20 +121,24 @@ function Workspace({uid,children}:{uid:string,children:React.ReactNode}){
     }
     show(batch);
   }
+  const saveTicket=React.useRef(0);
   async function save(){
-    saved('Saving…');
-    const writes=await Promise.allSettled(results.map(r=>addDoc(collection(db,'scans'),{
+    const ticket=++saveTicket.current; saved('Saving…');
+    const batch=writeBatch(db);
+    results.forEach(r=>batch.set(doc(collection(db,'scans')),{
       userId:uid,userEmail:email,url:r.host,threatLevel:r.level,confidenceScore:r.score,listed:r.listed,checks:r.checks,checkedAt:r.checkedAt,
       indicators:r.indicators,heuristicFlags:r.indicators.map(i=>i.type),aiAnalysis:'',isBulk:results.length>1,timestamp:serverTimestamp()
-    })));
-    const n=writes.filter(w=>w.status==='fulfilled').length;
-    saved(n===writes.length?'Saved to history':n+' of '+writes.length+' saved. Check your connection and permissions.');
+    }));
+    batch.update(doc(db,'users',uid),{scansCount:increment(results.length),threatsFound:increment(results.filter(r=>r.level==='phishing'||r.level==='suspicious').length)});
+    try{await batch.commit();if(ticket===saveTicket.current)saved('Saved to history');}catch{if(ticket===saveTicket.current)saved('Retry save');}
   }
   async function submit(e:React.FormEvent){
     e.preventDefault();const u=parse(target);
     if(!u||note.trim().length<11)return tell('Enter a valid web address and at least 11 characters of detail.');
     send(true);tell('Sending report…');
-    try{const id=await submitReport(u.origin+u.pathname,uid,email,category,note.trim());
+    try{const {id}=await addDoc(collection(db,'reports'),{
+        reportedBy:uid,reporterEmail:email,url:u.origin+u.pathname,category,description:note.trim(),status:'pending',timestamp:serverTimestamp()
+      });
       tell('Submitted · Reference '+id);change('');describe('');
     }catch{tell('Submission failed. Your draft is still here. Check connectivity and retry.');}finally{send(false);}
   }
@@ -156,7 +159,7 @@ function Workspace({uid,children}:{uid:string,children:React.ReactNode}){
     {providers.map(p=>{const f=feeds.find(v=>v.name===p.name);return <div className="provider" key={p.name}><a href={'https://github.com/'+p.path.split('/').slice(0,2).join('/')} target="_blank" rel="noreferrer">{p.name} ↗</a><small>{busy?'Downloading…':f?f.domains.size.toLocaleString()+' entries · fetched '+new Date(f.time).toLocaleTimeString():'Unavailable'}</small></div>})}
     <p>Crypto-focused lists. Exact hostname checks only. Fetch times show when your browser retrieved a list, not when its entries were updated.</p></section>;
   const checker=<><section className="hero"><div className="eyebrow">PRIVATE CHECK · UP TO 20 LINKS</div><h1>Check before you click.</h1><p>Paste one address per line. We don’t open the links or send them to list providers.</p>
-    <textarea aria-label="Links to check" spellCheck={false} autoComplete="off" rows={page==='scan'?4:2} maxLength={41000} placeholder="Paste a link or domain" value={text} onChange={e=>{input(e.target.value);show([]);warn('');saved('');}}/>
+    <textarea aria-label="Links to check" spellCheck={false} autoComplete="off" rows={page==='scan'?4:2} maxLength={41000} placeholder="Paste a link or domain" value={text} onChange={e=>{input(e.target.value);show([]);warn('');saveTicket.current++;saved('');}}/>
     <div className="line"><span>{busy?'Updating lists…':feeds.length+' / 2 lists loaded'}</span><button className="action" onClick={check} disabled={busy||!text.trim()}>Check links →</button></div></section>
     {error&&<section role="alert">{error}</section>}
     {!!results.length&&<section aria-live="polite"><div className="line"><h2>Results · {results.length}</h2><button onClick={()=>download(results,'checks')}>Export JSON</button></div>
@@ -167,7 +170,7 @@ function Workspace({uid,children}:{uid:string,children:React.ReactNode}){
         {r.indicators.map((a,j)=><p className="signal" key={j}>{a.description}</p>)}
         <button onClick={()=>report(r.host)}>Report domain</button></article>)}
       <p>Saving shares hostnames, flags and results with RakshNet for account history and analyst review. Paths and queries are excluded.</p>
-      <button className="primary" disabled={!!saveState} onClick={save}>{saveState||'Save to history'}</button></section>}
+      <button className="primary" disabled={!!saveState&&saveState!=='Retry save'} onClick={save}>{saveState||'Save to history'}</button></section>}
     </>;
 
   const available=scans.state==='Synced'||scans.rows.length>0;
