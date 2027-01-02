@@ -1,15 +1,10 @@
 // src/App.tsx — RakshNet
 import React, { lazy, Suspense } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, Outlet } from 'react-router-dom';
-import { AuthProvider } from './contexts/AuthContext';
+import Workspace from './Workspace';
+import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { ProtectedRoute } from './components/ThreatBadge';
-import { Navbar } from './components/Navbar';
 import { LoginPage } from './pages/LoginPage';
-import { DashboardPage } from './pages/DashboardPage';
-import { ScanPage } from './pages/ScanPage';
-import { HistoryPage } from './pages/HistoryPage';
-import { ReportPage } from './pages/ReportPage';
-import { AlgorithmPage } from './pages/AlgorithmPage';
 
 // Lazy load heavy/role-specific pages
 const AnalystPage = lazy(() => import('./pages/AnalystPage').then(m => ({ default: m.AnalystPage })));
@@ -22,14 +17,8 @@ const PageLoader = () => (
 );
 
 function AppLayout() {
-  return (
-    <div className="min-h-screen bg-gray-50">
-      <Navbar />
-      <main>
-        <Outlet />
-      </main>
-    </div>
-  );
+  const { currentUser } = useAuth();
+  return currentUser ? <Workspace key={currentUser.uid} uid={currentUser.uid}><Outlet /></Workspace> : null;
 }
 
 function App() {
@@ -39,11 +28,11 @@ function App() {
         <Routes>
           <Route path="/login" element={<LoginPage />} />
           <Route element={<ProtectedRoute><AppLayout /></ProtectedRoute>}>
-            <Route path="/dashboard"  element={<DashboardPage />} />
-            <Route path="/scan"       element={<ScanPage />} />
-            <Route path="/algorithms" element={<AlgorithmPage />} />
-            <Route path="/history"    element={<HistoryPage />} />
-            <Route path="/report"     element={<ReportPage />} />
+            <Route path="/dashboard"  element={null} />
+            <Route path="/scan"       element={null} />
+            <Route path="/algorithms" element={null} />
+            <Route path="/history"    element={null} />
+            <Route path="/report"     element={null} />
             <Route path="/analyst"    element={
               <ProtectedRoute requiredRole="analyst">
                 <Suspense fallback={<PageLoader />}><AnalystPage /></Suspense>
