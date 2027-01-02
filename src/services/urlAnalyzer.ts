@@ -43,7 +43,12 @@ const HOMOGRAPH_MAP: Record<string, string> = {
 
 export function analyzeURL(rawUrl: string): Omit<URLScan, 'id' | 'userId' | 'userEmail' | 'timestamp' | 'aiAnalysis' | 'isBulk'> {
   const indicators: ThreatIndicator[] = [];
-  let score = 0; // accumulate risk score
+  let score = 0;
+  function flag(points:number, finding:ThreatIndicator){
+    score += points;
+    const weighted = {...finding,points};
+    indicators.push(weighted);
+  }
 
   // ─── Normalize / parse URL ────────────────────────────────────────────────
   let urlObj: URL | null = null;
@@ -65,41 +70,35 @@ export function analyzeURL(rawUrl: string): Omit<URLScan, 'id' | 'userId' | 'use
 
   // ─── HTTP (no TLS) ───────────────────────────────────────────────────────
   if (protocol === 'http:') {
-    score += 15;
-    indicators.push({ type: 'http_only', severity: 'medium', description: 'Site does not use HTTPS — credentials may be intercepted in transit.' });
+    flag(15, { type: 'http_only', severity: 'medium', description: 'The supplied address starts with http:// instead of https://.' });
   }
 
   // ─── IP address in URL ────────────────────────────────────────────────────
   const ipPattern = /^(\d{1,3}\.){3}\d{1,3}$/;
   if (ipPattern.test(hostname)) {
-    score += 30;
-    indicators.push({ type: 'ip_in_url', severity: 'high', description: 'URL uses a raw IP address instead of a domain — common in phishing kits.' });
+    flag(30, { type: 'ip_in_url', severity: 'high', description: 'URL uses a raw IP address instead of a domain — common in phishing kits.' });
   }
 
   // ─── Data URI ─────────────────────────────────────────────────────────────
   if (rawUrl.toLowerCase().startsWith('data:')) {
-    score += 40;
-    indicators.push({ type: 'data_uri', severity: 'critical', description: 'Data URI can embed entire phishing pages invisible to URL filters.' });
+    flag(40, { type: 'data_uri', severity: 'critical', description: 'Data URI can embed entire phishing pages invisible to URL filters.' });
   }
 
   // ─── URL shorteners ───────────────────────────────────────────────────────
-  if (URL_SHORTENERS.some(s => hostname.includes(s))) {
-    score += 20;
-    indicators.push({ type: 'url_shortener', severity: 'medium', description: 'URL shortener obscures the real destination — commonly abused in phishing.' });
+  if (URL_SHORTENERS.some(s => hostname === s || hostname.endsWith('.' + s))) {
+    flag(20, { type: 'url_shortener', severity: 'medium', description: 'The hostname matches a known link shortening service.' });
   }
 
   // ─── Suspicious TLD ───────────────────────────────────────────────────────
   const tld = '.' + hostname.split('.').pop();
   if (SUSPICIOUS_TLDS.includes(tld)) {
-    score += 20;
-    indicators.push({ type: 'suspicious_tld', severity: 'medium', description: `Top-level domain "${tld}" is a free or high-abuse TLD frequently used in phishing campaigns.` });
+    flag(20, { type: 'suspicious_tld', severity: 'medium', description: `Top-level domain "${tld}" is a free or high-abuse TLD frequently used in phishing campaigns.` });
   }
 
   // ─── Excessive subdomains ─────────────────────────────────────────────────
   const subCount = hostname.split('.').length - 2;
   if (subCount >= 3) {
-    score += 15;
-    indicators.push({ type: 'excessive_subdomains', severity: 'medium', description: `${subCount} subdomain levels detected — attackers use deep subdomains to hide the true domain.` });
+    flag(15, { type: 'excessive_subdomains', severity: 'medium', description: `${subCount} subdomain levels detected — attackers use deep subdomains to hide the true domain.` });
   }
 
   // ─── Brand impersonation in subdomain / path ──────────────────────────────
@@ -107,8 +106,7 @@ export function analyzeURL(rawUrl: string): Omit<URLScan, 'id' | 'userId' | 'use
   const subdomainPart = hostname.replace(registrableDomain, '');
   for (const brand of BRAND_PATTERNS) {
     if (subdomainPart.includes(brand) || path.includes(brand)) {
-      score += 35;
-      indicators.push({ type: 'brand_impersonation', severity: 'high', description: `Brand name "${brand}" appears in subdomain/path but not in the registrable domain — classic brand impersonation.` });
+      flag(35, { type: 'brand_impersonation', severity: 'high', description: `The text "${brand}" appears in the ${subdomainPart.includes(brand) ? "hostname prefix" : "path"}. Check who actually owns the address.` });
       break;
     }
   }
@@ -116,8 +114,7 @@ export function analyzeURL(rawUrl: string): Omit<URLScan, 'id' | 'userId' | 'use
   // ─── Domain spoofing (brand in domain but with extra noise) ──────────────
   for (const brand of BRAND_PATTERNS) {
     if (registrableDomain.includes(brand) && !registrableDomain.startsWith(brand + '.') && registrableDomain !== brand + '.' + hostname.split('.').pop()) {
-      score += 30;
-      indicators.push({ type: 'domain_spoofing', severity: 'high', description: `Domain contains "${brand}" as a substring — possible typosquatting or domain spoofing.` });
+      flag(30, { type: 'domain_spoofing', severity: 'high', description: `Domain contains "${brand}" as a substring — possible typosquatting or domain spoofing.` });
       break;
     }
   }
@@ -125,8 +122,7 @@ export function analyzeURL(rawUrl: string): Omit<URLScan, 'id' | 'userId' | 'use
   // ─── Homograph / lookalike attack ─────────────────────────────────────────
   for (const [fake, real] of Object.entries(HOMOGRAPH_MAP)) {
     if (hostname.includes(fake)) {
-      score += 45;
-      indicators.push({ type: 'homograph_attack', severity: 'critical', description: `Domain "${hostname}" is a visual lookalike for "${real}" — homograph phishing attack.` });
+      flag(45, { type: 'homograph_attack', severity: 'critical', description: `Domain "${hostname}" is a visual lookalike for "${real}" — homograph phishing attack.` });
       break;
     }
   }
@@ -136,8 +132,7 @@ export function analyzeURL(rawUrl: string): Omit<URLScan, 'id' | 'userId' | 'use
     if (hostname.includes(brand)) break; // exact match is fine
     const domBase = registrableDomain.split('.')[0];
     if (levenshtein(domBase, brand) === 1 && domBase.length > 4) {
-      score += 35;
-      indicators.push({ type: 'typosquatting', severity: 'high', description: `Domain "${domBase}" differs from known brand "${brand}" by a single character — likely typosquatting.` });
+      flag(35, { type: 'typosquatting', severity: 'high', description: `The label "${domBase}" differs from "${brand}" by one character.` });
       break;
     }
   }
@@ -145,14 +140,12 @@ export function analyzeURL(rawUrl: string): Omit<URLScan, 'id' | 'userId' | 'use
   // ─── Suspicious keywords in URL ───────────────────────────────────────────
   const matchedKeywords = SUSPICIOUS_KEYWORDS.filter(k => fullUrl.includes(k));
   if (matchedKeywords.length > 0) {
-    score += Math.min(matchedKeywords.length * 10, 30);
-    indicators.push({ type: 'suspicious_keywords', severity: 'medium', description: `Suspicious keywords detected: ${matchedKeywords.slice(0, 3).join(', ')}. These phrases are common in social-engineering lures.` });
+    flag(Math.min(matchedKeywords.length * 10, 30), { type: 'suspicious_keywords', severity: 'medium', description: `Suspicious keywords detected: ${matchedKeywords.slice(0, 3).join(', ')}. These phrases are common in social-engineering lures.` });
   }
 
   // ─── Lookalike domain (unicode homoglyphs in label) ───────────────────────
   if (/xn--/.test(hostname)) {
-    score += 30;
-    indicators.push({ type: 'lookalike_domain', severity: 'high', description: 'Punycode (internationalized) domain detected — can be used to render Unicode lookalikes of trusted brands.' });
+    flag(30, { type: 'lookalike_domain', severity: 'high', description: 'Punycode (internationalized) domain detected — can be used to render Unicode lookalikes of trusted brands.' });
   }
 
   return buildResult(rawUrl, indicators, Math.min(score, 100));

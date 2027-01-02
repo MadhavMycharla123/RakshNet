@@ -86,6 +86,75 @@ const categories:ReportedURL['category'][]=['phishing','malware','scam','spam','
 const links=[['dashboard','Overview'],['scan','Check links'],['history','History'],['report','Reports'],['algorithms','Sources']];
 const icons=[ActivityIcon,SearchIcon,ListIcon,FlagIcon,GlobeIcon];
 
+
+// Local calendar boundaries keep activity and the selected chart bucket in sync.
+function midnight(offset:number){
+  const d=new Date();d.setHours(0,0,0,0);d.setDate(d.getDate()+offset);return d;
+}
+const bands=['phishing','suspicious','safe','unknown'];
+const paint=['#fa7487','#ffc462','#49dfc3','#9aaecb'];
+function Pulse({rows,days,render}:{rows:Entry[],days:number,render:(rows:Entry[])=>React.ReactNode}){
+  const [picked,pick]=useState<number|null>(null);
+  const step=days===90?6:days===30?3:1;
+  const day=(date:Date)=>date.toLocaleDateString(undefined,{month:'short',day:'numeric'});
+  const buckets=Array.from({length:days/step},(_,i)=>{
+    const start=1-days+i*step,from=midnight(start),end=midnight(start+step);
+    const entries=rows.filter(r=>r.timestamp&&r.timestamp>=from&&r.timestamp<end);
+    const counts=bands.map(b=>entries.filter(r=>(bands.includes(r.threatLevel||'')?r.threatLevel:'unknown')===b).length);
+    return {caption:day(from)+(step>1?' – '+day(midnight(start+step-1)):''),entries,counts};
+  });
+  const peak=Math.max(1,...buckets.map(b=>b.entries.length));
+  const selected=picked===null?null:buckets[picked];
+  const summary=selected?.entries??rows;
+  return <><div className="pulse">
+    <div className="line"><b>Risk timeline</b><span>{step===1?'Daily':step+' days per bar'}</span></div>
+    <div className="bars" role="group" aria-label="Saved checks by date. Select a bar for details.">{buckets.map((b,i)=>{
+      const title=b.caption+' · '+b.entries.length+' checks · '+b.counts.map((n,j)=>labels[bands[j]]+' '+n).join(', ');
+      return <button key={i} aria-label={title} aria-pressed={picked===i} title={title} onClick={()=>pick(i===picked?null:i)}>
+        <span>{b.entries.length||'·'}</span>{b.counts.map((n,j)=><i key={j} style={{height:(n/peak*78)+'%',background:paint[j]}}/>)}</button>;
+    })}</div>
+    <div className="line"><span>{day(midnight(1-days))}</span><span>Today</span></div>
+    <div className="legend" aria-live="polite">{bands.map((level,j)=><span key={level}><i style={{background:paint[j]}}/>{labels[level]} <b>{summary.filter(r=>(bands.includes(r.threatLevel||'')?r.threatLevel:'unknown')===level).length}</b></span>)}</div>
+    </div>{selected?<><div className="line"><b>{selected.caption} · {summary.length} saved</b><button onClick={()=>pick(null)}>Show all dates</button></div>{summary.length?render(summary):<p>No saved checks in this interval.</p>}</>:<p>{rows.length?'Select any bar to inspect its saved domains.':'No checks saved in this period. Save a result to start your timeline.'}</p>}</>;
+}
+const reasons:Record<string,[string,string]>={
+  http_only:['Unencrypted address','The link begins with HTTP. Someone on the network could read or change traffic before a secure connection is established.'],
+  ip_in_url:['Numeric destination','An IP address gives you no organisation name to compare with the sender’s claim.'],
+  url_shortener:['Hidden destination','The short link can redirect elsewhere. Ask the sender for the original address.'],
+  suspicious_tld:['Domain ending','This ending appears in the local caution list. Legitimate sites use it too, so check the complete hostname.'],
+  excessive_subdomains:['Long chain of labels','Several dots can push the important end of a hostname out of view. Read the host from right to left.'],
+  brand_impersonation:['Brand in an unexpected position','A familiar name before the domain or after the first slash can be chosen by someone else. It does not establish ownership.'],
+  domain_spoofing:['Brand mixed with extra text','Adding words or hyphens to a trusted name can lead to a different organisation. Compare it with a known bookmark.'],
+  homograph_attack:['Lookalike spelling','Letters or digits resemble a familiar brand. Check each character against the official address.'],
+  typosquatting:['One character away','A small spelling change can send you to an unrelated site. Use your saved bookmark instead.'],
+  suspicious_keywords:['Pressure or sign-in language','These words can push you to act quickly. Verify the request through the official app before responding.'],
+  lookalike_domain:['Internationalised hostname','Encoded labels can hide lookalike letters. Many multilingual sites also use them legitimately.']
+};
+function Evidence({result:r,address}:{result:Check,address:URL|null}){
+  const [copied,copy]=useState('Copy defanged host');
+  const hits=r.checks.filter(c=>c.match).map(c=>c.source);
+  const warning=r.level==='phishing'||r.level==='suspicious';
+  const tone=paint[bands.indexOf(r.level)];
+  const points=[...r.indicators].sort((a,b)=>['critical','high','medium','low'].indexOf(a.severity)-['critical','high','medium','low'].indexOf(b.severity));
+  const defanged=r.host.replace(/\./g,'[.]');
+  const headline=hits.length?'Exact match on '+hits.join(' and '):points.length?(reasons[points[0].type]?.[0]||'Check the address'):r.level==='unknown'?'Missing list coverage':'No warning signs detected';
+  return <div className="evidence">
+    <div className="readout"><svg viewBox="0 0 100 100" width="104" height="104" role="img" aria-label={'Local rule score '+r.score+' out of 100'}>
+      <circle cx="50" cy="50" r="43" fill="none" stroke="#314864" strokeWidth="8"/>
+      <circle cx="50" cy="50" r="43" fill="none" pathLength="100" stroke={tone} strokeWidth="8" strokeDasharray={r.score+' 100'} transform="rotate(-90 50 50)"/>
+      <text x="50" y="55" textAnchor="middle" fontWeight="750" fontSize="30" fill="white">{r.score}</text><text x="50" y="70" fontSize="10" fill="#d4e4f4" textAnchor="middle">/ 100</text></svg>
+      <div><small>LOCAL RULE SCORE</small><b>{headline}</b><span>{hits.length?'A blocklist match overrides the local score.':r.score>=55?'55 or more points triggers high risk.':r.score>=25?'25 to 54 points triggers review.':r.level==='unknown'?'Some checks could not finish.':'Below 25 points. This cannot guarantee safety.'}</span></div></div>
+    {address&&<div className="parts"><div><small>Scheme</small><b>{address.protocol.slice(0,-1).toUpperCase()}</b></div><div><small>Host and port</small><bdi>{address.host}</bdi></div><div><small>Path segments</small>{address.pathname.split('/').filter(Boolean).length}</div><div><small>Parameters</small>{Array.from(address.searchParams.keys()).length}</div></div>}
+    <small>Checked {new Date(r.checkedAt).toLocaleString()} · Rule points add up to a maximum of 100. The score is not a probability. Bare domains assume HTTPS.</small>
+    <div className="sources">{providers.map(p=>{const c=r.checks.find(v=>v.source===p.name);return <span key={p.name} className={'pill '+(!c?'unknown':c.match?'phishing':'')}>{p.name} · {c?c.match?'Listed':'No exact match':'Unavailable'}</span>})}</div>
+    {hits.length>0&&<p>This exact hostname appears in a downloaded phishing list. Treat it as high risk even if the address looks ordinary.</p>}
+    {!!points.length&&<><b>Why it was flagged</b>{points.map((a,j)=><div className="reason" key={j}><small>+{(a as typeof a & {points?:number}).points} points · {a.severity.toUpperCase()} · {reasons[a.type]?.[0]||a.type}</small><b>{a.description}</b><p>{reasons[a.type]?.[1]}</p></div>)}</>}
+    <div className="next"><b>{warning?'Avoid opening this link':'Verify before proceeding'}</b><p>{warning?'Use the organisation’s official app or a saved bookmark. Do not enter a password or payment details here.':'Confirm the sender separately. These checks do not inspect the page, redirects or files.'}</p>
+    <details><summary>Already interacted with it?</summary><p>If you entered a password, change it on the official service and review active sessions. If you shared payment details, contact your bank through its official channel. Do not run downloaded files.</p></details></div>
+    <div className="tools"><button onClick={async()=>{try{await navigator.clipboard.writeText(defanged);copy('Copied defanged host');}catch{copy('Select to copy');}}}>{copied}</button><code>{defanged}</code></div>
+  </div>;
+}
+
 function Workspace({uid,children}:{uid:string,children:React.ReactNode}){
   const {currentUser,appUser,logout}=useAuth();
   const email=currentUser?.email||appUser?.email||'';
@@ -104,7 +173,7 @@ function Workspace({uid,children}:{uid:string,children:React.ReactNode}){
   const nav=[...links];
   if(appUser?.role==='analyst'||appUser?.role==='admin') nav.push(['analyst','Analyst']);
   if(appUser?.role==='admin')nav.push(['admin','Admin']);
-  const subset=scans.rows.filter(r=>r.timestamp&&Date.now()-r.timestamp.getTime()<days*86400000);
+  const subset=scans.rows.filter(r=>r.timestamp&&r.timestamp>=midnight(1-days)&&r.timestamp<=new Date());
   const flagged=subset.filter(r=>['phishing','suspicious'].includes(r.threatLevel||''));
   const history=scans.rows.filter(r=>r.url.toLowerCase().includes(needle.trim().toLowerCase())&&(!filter||r.threatLevel===filter));
   function start(value:string){input(value);show([]);warn('');saveTicket.current++;saved('');go('/scan');}
@@ -164,10 +233,7 @@ function Workspace({uid,children}:{uid:string,children:React.ReactNode}){
     {error&&<section role="alert">{error}</section>}
     {!!results.length&&<section aria-live="polite"><div className="line"><h2>Results · {results.length}</h2><button onClick={()=>download(results,'checks')}>Export JSON</button></div>
       {results.map((r,i)=><article key={i}><div className="line"><b>{i+1}. {r.host}</b><strong className={'pill '+r.level}>{labels[r.level]}</strong></div>
-        <p>{r.listed?'Listed by a phishing source. Avoid opening this address.':r.level==='phishing'||r.level==='suspicious'?'Warning signs found. Verify through a trusted channel.':'A link can still be dangerous. Verify the sender independently.'}</p>
-        <small>{new Date(r.checkedAt).toLocaleString()} · Local rule score {r.score}/100</small>
-        {providers.map(p=>{const c=r.checks.find(v=>v.source===p.name);return <p key={p.name}>{p.name} · {c?c.match?'Listed':'No exact match':'Unavailable'}</p>})}
-        {r.indicators.map((a,j)=><p className="signal" key={j}>{a.description}</p>)}
+        <Evidence result={r} address={parse(text.split(/\r?\n/).filter(s=>s.trim())[i]||'')}/>
         <button onClick={()=>report(r.host)}>Report domain</button></article>)}
       <p>Saving shares hostnames, flags and results with RakshNet for account history and analyst review. Paths and queries are excluded.</p>
       <button className="primary" disabled={!!saveState&&saveState!=='Retry save'} onClick={save}>{saveState||'Save to history'}</button></section>}
@@ -176,6 +242,7 @@ function Workspace({uid,children}:{uid:string,children:React.ReactNode}){
   const available=scans.state==='Synced'||scans.rows.length>0;
   const overview=<><section><div className="line"><h2>Your activity</h2><select aria-label="Activity period" value={days} onChange={e=>range(+e.target.value)}>{[7,30,90].map(n=><option key={n} value={n}>Last {n} days</option>)}</select></div>
     <div className="metrics">{[['Saved checks',subset.length],['Flagged',flagged.length],['Distinct hosts',new Set(subset.map(r=>parse(r.url)?.hostname).filter(Boolean)).size]].map(([label,n])=><div key={label}><small>{label}</small><b>{available?n:'—'}</b></div>)}</div>
+    {available?<Pulse key={days} rows={subset} days={days} render={list}/>:<p>Waiting for saved activity · {scans.state}</p>}
     <p>Flagged includes high risk and review results. Counts use saved checks with recorded times.</p></section>
     <section><div className="line"><h2>Recent checks</h2>{status(scans)}</div>{list(scans.rows.slice(0,5))}<NavLink to="/history">See history →</NavLink></section></>;
   const preview=parse(target);
@@ -197,6 +264,9 @@ function Workspace({uid,children}:{uid:string,children:React.ReactNode}){
     </main></div>;
 }
 const skin=`
+.rn .pulse,.rn .readout{margin:16px 0;border-radius:17px;padding:19px;color:#f6fbff;background:radial-gradient(ellipse at top right,#174f61,transparent 65%),#102540}.rn .pulse .line span,.rn .readout span{font-size:13px;color:#d0dfed}.rn .bars{height:165px;display:flex;gap:4px;margin:15px 0 6px;border-bottom:1px solid #90b1cb;background:repeating-linear-gradient(to top,#89b3cd29 0px,#89b3cd29 1px,transparent 1px,transparent 25%)}.rn .bars button{display:flex;flex-direction:column;justify-content:flex-end;align-items:center;padding:0;flex:1;min-width:0;height:100%;border:0;border-radius:6px 6px 0 0;color:#ddeefc;background:transparent;font-size:12px;overflow:visible}.rn .bars button:hover,.rn .bars button[aria-pressed=true]{background:#b0dee62b;outline:1px solid #c5fff3}.rn .bars button i{display:block;width:68%;max-width:40px}.rn .bars button span{padding-bottom:3px}.rn .legend,.rn .sources{display:flex;flex-wrap:wrap;gap:9px 15px;margin:16px 0 4px;font-size:13px}.rn .legend i{display:inline-block;margin-right:5px;width:9px;height:9px;border-radius:3px}.rn .readout{display:flex;align-items:center;gap:15px}.rn .readout svg{flex:none}.rn .readout small{color:#93eedc;font-weight:700;letter-spacing:.08em;font-size:11px}.rn .readout b{display:block;font-size:20px;line-height:1.25;margin:5px 0}.rn .parts{display:grid;grid-template-columns:1fr 2fr 1fr 1fr;gap:9px;background:#eff5fb;border-radius:12px;padding:13px;margin-bottom:9px;font:600 14px/1.6 monospace}.rn .parts small{font:12px/1.6 system-ui}.rn .parts div,.rn .readout div{min-width:0}.rn .sources{margin-bottom:18px}.rn .sources .pill{background:#edf2fa;color:#31486b}.rn .sources .phishing{background:#ffe3eb;color:#a22340}.rn .sources .unknown{background:#fff0d2;color:#784704}.rn .reason,.rn .next{padding:13px 16px;margin:11px 0;border-left:4px solid #e8a240;background:#fffbf2;border-radius:0 12px 12px 0;font-size:14px}.rn .next{background:#eff6ff;border-color:#366eda}.rn .reason p,.rn .next p{margin:5px 0}.rn .next details{margin:8px 0 0;padding-top:0}.rn .reason small{font-weight:700;color:#89580a;margin-bottom:4px}.rn .evidence code{font-size:13px;user-select:all;overflow-wrap:anywhere}.rn .evidence .tools>*{min-width:0;max-width:100%}
+@media(max-width:600px){.rn .parts{grid-template-columns:1fr 1.5fr}.rn .pulse,.rn .readout{padding:13px}.rn .bars{gap:1px}.rn .bars button{font-size:10px}.rn .readout svg{width:76px;height:76px}.rn .readout b{font-size:17px}.rn .readout{gap:10px}.rn .legend{display:grid;grid-template-columns:1fr 1fr;gap:8px}.rn .sources .pill{white-space:normal}}
+
 .rn{min-height:100vh;background:#f2f5fa;color:#142844;font:15px/1.55 system-ui,sans-serif;overflow-wrap:anywhere}.rn header{background:#101f39;color:#fff}.rn .bar,.rn .canvas{width:min(1180px,94%);margin:auto}.rn .bar,.rn .line,.rn .tools,.rn nav,.rn nav a,.rn .brand{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.rn .bar,.rn .line{justify-content:space-between}.rn .bar{min-height:74px;padding:12px 0}.rn .brand{font-size:21px;font-weight:800;letter-spacing:-.8px}.rn .brand svg{color:#60ead2}.rn nav{gap:3px}.rn nav a,.rn header button{padding:12px;color:#c2d0e5;font-size:14px;font-weight:600;border-radius:11px}.rn nav .active,.rn nav a:hover,.rn header button:hover{color:white;background:#253e60}.rn .toggle{display:none}.rn .canvas{padding-bottom:50px}.rn .heading{margin:28px 0 22px}.rn .heading small,.rn .eyebrow{font-size:11px;font-weight:750;letter-spacing:.13em}.rn h1{font-size:clamp(28px,3vw,36px);letter-spacing:-.045em;font-weight:760;line-height:1.23}.rn .split{display:grid;grid-template-columns:minmax(0,1.8fr) minmax(0,1fr);gap:22px;align-items:start}.rn section{border-radius:20px;border:1px solid #dfe6ef;background:white;padding:clamp(17px,2.4vw,28px);box-shadow:0 5px 18px #182d5010;margin-bottom:20px;min-width:0}.rn section h2{font-weight:720;font-size:19px;letter-spacing:-.035em}.rn section a{font-weight:650;color:#195bd2}.rn section a:hover{text-decoration:underline}.rn section p,.rn small{color:#50647e;font-size:14px}.rn small{display:block;font-size:12px}.rn section p{margin:10px 0 16px}.rn .rn-status{color:#47617d;font-size:13px;border-radius:12px;background:#edf3fa;padding:6px 10px}.rn section button,.rn section input,.rn section textarea,.rn section select{border:1px solid #ccd8e8;border-radius:11px;min-height:44px;padding:10px 14px;font-size:14px;max-width:100%;background:#fff;color:#132b49}.rn section button{font-weight:660;color:#2153a6}.rn section button:hover{background:#eaf1ff}.rn section button:disabled{opacity:.58;cursor:not-allowed}.rn section .primary{background:#1958ce;color:white;border:none}.rn section .primary:hover{background:#134299}.rn .tools{margin:15px 0}.rn .tools input{flex:1;min-width:140px}.rn section label{display:block;margin-top:20px;font-weight:660}.rn label input,.rn label select,.rn section textarea{display:block;width:100%;margin:7px 0;font-weight:400}.rn section textarea{resize:vertical;font-size:16px}.rn fieldset,.rn .line>*{min-width:0}.rn :focus-visible{outline:3px solid #338af7;outline-offset:3px}.rn section.hero{background:radial-gradient(ellipse at 98% 0%,#126574,transparent 62%),linear-gradient(125deg,#112746,#10385e);color:white;border:none}.rn .hero h1{margin-top:10px}.rn .hero .eyebrow{color:#86f2d6}.rn .hero p,.rn .hero span{color:#d1e3f7;font-size:14px}.rn .hero .line{margin-top:16px}.rn .hero .action{background:#77efd5;color:#0d3340;border:none;padding:12px 22px}.rn .hero .action:hover{background:#abffed}.rn .metrics{display:grid;grid-template-columns:repeat(3,1fr);gap:9px;margin:18px 0}.rn .metrics div{background:#eef4ff;padding:15px;border-radius:14px}.rn .metrics div:nth-child(2){background:#fff3df}.rn .metrics div:last-child{background:#e1f8f2}.rn .metrics b{font-size:30px;letter-spacing:-1px}.rn article,.rn details,.rn .provider{margin:14px 0;padding-top:15px;border-top:1px solid #e0e6ed}.rn summary{cursor:pointer;display:flex;align-items:center;gap:9px;justify-content:space-between;min-height:48px}.rn summary:after{content:'+';color:#245eb9;font-size:19px}.rn details[open] summary:after{content:'−'}.rn summary span{flex:1;min-width:0}.rn .pill{font-size:12px;padding:5px 10px;border-radius:20px;background:#eef2f8}.rn .phishing{color:#a32338;background:#ffe4ea}.rn .pending,.rn .suspicious,.rn .unknown{color:#854605;background:#fff1cb}.rn .safe,.rn .verified{color:#006b54;background:#d9f9ed}.rn .signal,.rn .empty{background:#f4f7fb;padding:14px;border-radius:12px}
 @media(max-width:1000px){.rn .toggle{display:block;margin-left:auto}.rn nav{display:none;order:4;width:100%}.rn nav.expanded{display:flex}.rn nav a{flex:1 1 135px}.rn .split{display:block}.rn .bar{gap:4px}.rn .heading{margin:20px 0}.rn .brand{font-size:18px;gap:5px}.rn header button{padding:12px 8px}.rn .metrics div{padding:10px}.rn .metrics small{min-height:36px}.rn .metrics b{font-size:24px}.rn .tools input{flex-basis:100%}.rn section input,.rn section select{font-size:16px}}
 `;
