@@ -5,12 +5,20 @@ import { useAuth } from '../contexts/AuthContext';
 
 type Mode = 'signin' | 'register';
 
-const BG_URLS = [
-  'http://pay-pal-verify.tk', 'bit.ly/freewin99', 'g00gle-secure.xyz',
-  'amazon-login.ml', 'bank-alert.cf', 'microsoft-update.pw',
-  'netflix-verify.tk', 'apple-id-locked.xyz', 'secure-bank-alert.ml',
-  'coinbase-login.cf', 'irs-refund.tk', 'fedex-track.pw',
-];
+function messageFor(error: unknown): string {
+  const messages: Record<string, string> = {
+    'auth/unauthorized-domain': 'Google sign-in is unavailable on this domain. Open the official RakshNet site or use email.',
+    'auth/popup-blocked': 'Allow pop-ups for RakshNet, then try Google again.',
+    'auth/popup-closed-by-user': 'Sign-in was cancelled. You can try again.',
+    'auth/network-request-failed': 'Check your connection and try again.',
+    'auth/too-many-requests': 'Too many attempts. Wait a few minutes before trying again.',
+    'auth/weak-password': 'Choose a stronger password before continuing.',
+    'auth/invalid-email': 'Enter a valid email address.'
+  };
+  const err = error as { code?: string; message?: string } | null;
+  const key = err?.code || err?.message?.match(/auth\/[a-z-]+/)?.[0] || '';
+  return messages[key] || 'Could not sign in. Check your details or try a different sign-in method.';
+}
 
 export const LoginPage: React.FC = () => {
   const { currentUser, signInWithGoogle, signInWithEmail, registerWithEmail } = useAuth();
@@ -21,58 +29,48 @@ export const LoginPage: React.FC = () => {
   const [error, setError]       = useState('');
   const [loading, setLoading]   = useState(false);
 
+  const [visible, setVisible] = useState(false);
   if (currentUser) return <Navigate to="/dashboard" replace />;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(''); setLoading(true);
     try {
-      if (mode === 'signin') await signInWithEmail(email, password);
-      else await registerWithEmail(email, password, name);
-    } catch (err: any) {
-      setError(err.message ?? 'Authentication failed');
+      if (mode === 'signin') await signInWithEmail(email.trim(), password);
+      else await registerWithEmail(email.trim(), password, name.trim());
+    } catch (err: unknown) { setError(messageFor(err));
     } finally { setLoading(false); }
   };
 
   const handleGoogle = async () => {
     setError(''); setLoading(true);
     try { await signInWithGoogle(); }
-    catch (err: any) { setError(err.message ?? 'Google sign-in failed'); }
+    catch (err: unknown) { setError(messageFor(err)); }
     finally { setLoading(false); }
   };
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-900 via-blue-950 to-slate-900 flex items-center justify-center p-4 relative overflow-hidden">
-
-      {/* Background floating URLs — purely decorative */}
-      <div className="absolute inset-0 overflow-hidden pointer-events-none select-none" aria-hidden="true">
-        {BG_URLS.map((u, i) => (
-          <span
-            key={i}
-            className="absolute font-mono text-blue-400 text-xs opacity-10"
-            style={{ left: `${(i * 83) % 90}%`, top: `${(i * 67 + 13) % 90}%` }}
-          >
-            {u}
-          </span>
-        ))}
-      </div>
-
-      <div className="relative w-full max-w-md z-10">
-        {/* Header */}
-        <div className="text-center mb-8">
-          <div className="inline-flex items-center justify-center w-16 h-16 bg-gradient-to-br from-blue-600 to-indigo-700 rounded-2xl mb-4 shadow-lg">
-            <span className="text-white text-2xl font-bold font-mono">RN</span>
+    <div className="min-h-screen flex items-center justify-center p-4 sm:p-8" style={{background:'radial-gradient(ellipse at 20% 20%,#12465b,transparent 58%),#071323'}}>
+      <div className="w-full max-w-5xl grid lg:grid-cols-2 items-center gap-6 lg:gap-16">
+        <header className="text-white">
+          <div className="flex items-center gap-3 text-2xl font-bold">
+            <svg width="42" height="46" viewBox="0 0 42 46" fill="none" aria-hidden="true"><path d="M21 2 39 9v12q0 14-18 23Q3 35 3 21V9Z" stroke="#60e6ce" strokeWidth="3"/><path d="m12 22 6 6 12-13" stroke="#60e6ce" strokeWidth="3"/></svg>RakshNet
           </div>
-          <h1 className="text-3xl font-bold text-white">RakshNet</h1>
-          <p className="text-blue-300 mt-1 text-sm">Cyber Threat Intelligence Platform</p>
-        </div>
-
+          <h1 className="text-3xl lg:text-5xl font-bold tracking-tight mt-5">Check a link before you trust it.</h1>
+          <p className="mt-4 text-slate-300 hidden sm:block">Inspect suspicious URLs, review the signals behind each verdict and revisit previous reports.</p>
+          <div className="hidden lg:block mt-10 border border-teal-300/30 rounded-2xl p-5 bg-slate-950/30">
+            <p className="font-mono text-xs tracking-widest text-teal-300">URL READING PRACTICE</p>
+            <p className="my-4 font-mono break-all text-slate-300">https://bank.login.<strong className="text-amber-300 underline">example.org</strong>/verify</p>
+            <p className="text-sm text-slate-300">The registered domain is example.org. The words before it can be misleading.</p>
+          </div>
+        </header>
+        <div>
         {/* Card */}
-        <div className="bg-white rounded-2xl shadow-2xl p-8">
+        <div className="bg-white rounded-2xl shadow-2xl p-5 sm:p-8 text-slate-900">
           {/* Mode toggle */}
           <div className="flex rounded-lg bg-gray-100 p-1 mb-6">
             {(['signin', 'register'] as Mode[]).map(m => (
-              <button key={m} onClick={() => { setMode(m); setError(''); }}
+              <button key={m} disabled={loading} aria-pressed={mode===m} onClick={() => { setVisible(false); setPassword(''); setMode(m); setError(''); }}
                 className={`flex-1 py-2 text-sm font-medium rounded-md transition-all ${
                   mode === m ? 'bg-white shadow text-gray-900' : 'text-gray-500 hover:text-gray-700'
                 }`}>
@@ -82,34 +80,35 @@ export const LoginPage: React.FC = () => {
           </div>
 
           {error && (
-            <div className="mb-4 p-3 bg-red-50 border border-red-200 rounded-lg text-red-700 text-sm">
-              {error}
+            <div role="alert" className="mb-4 p-3 bg-red-50 border border-red-200 rounded-lg text-red-700 text-sm">
+              {error} {error.includes('this domain') && <a className="underline" href="https://raksh-net.vercel.app/login">Open RakshNet</a>}
             </div>
           )}
 
           <form onSubmit={handleSubmit} className="space-y-4">
             {mode === 'register' && (
               <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">Full Name</label>
-                <input type="text" value={name} onChange={e => setName(e.target.value)}
+                <label htmlFor="rn-name" className="block text-sm font-medium text-gray-700 mb-1">Full Name</label>
+                <input id="rn-name" autoComplete="name" type="text" value={name} onChange={e => setName(e.target.value)}
                   required placeholder="Jane Smith"
                   className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
               </div>
             )}
             <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">Email</label>
-              <input type="email" value={email} onChange={e => setEmail(e.target.value)}
+              <label htmlFor="rn-email" className="block text-sm font-medium text-gray-700 mb-1">Email</label>
+              <input id="rn-email" autoComplete="email" type="email" value={email} onChange={e => setEmail(e.target.value)}
                 required placeholder="you@example.com"
                 className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
             </div>
             <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">Password</label>
-              <input type="password" value={password} onChange={e => setPassword(e.target.value)}
-                required placeholder="••••••••" minLength={6}
+              <label htmlFor="rn-password" className="block text-sm font-medium text-gray-700 mb-1">Password</label>
+              <button type="button" aria-pressed={visible} onClick={()=>setVisible(!visible)} className="float-right text-sm font-semibold text-teal-800 px-2 py-1">{visible?'Hide':'Show'} password</button>
+              <input id="rn-password" type={visible?'text':'password'} autoComplete={mode==='signin'?'current-password':'new-password'} value={password} onChange={e => setPassword(e.target.value)}
+                required placeholder="••••••••" minLength={mode==='register'?6:undefined}
                 className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
             </div>
             <button type="submit" disabled={loading}
-              className="w-full py-2.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white font-medium rounded-lg transition-colors text-sm">
+              className="w-full py-3 bg-teal-700 hover:bg-teal-800 disabled:opacity-60 text-white font-medium rounded-lg transition-colors text-sm">
               {loading ? 'Please wait…' : mode === 'signin' ? 'Sign In' : 'Create Account'}
             </button>
           </form>
@@ -131,9 +130,10 @@ export const LoginPage: React.FC = () => {
           </button>
         </div>
 
-        <p className="text-center text-blue-400 text-xs mt-6">
+        <p className="text-center text-slate-300 text-xs mt-6">
           Protecting users from phishing attacks, one URL at a time.
         </p>
+        </div>
       </div>
     </div>
   );
